@@ -1,6 +1,7 @@
 """Tests for the Litestar auth integration (onelo.litestar).
 
-Skipped entirely when the [litestar] extra is not installed.
+Litestar is required, installed from backend/requirements-dev.txt; a missing one is an
+ImportError at collection, not a skip (#1462).
 """
 from __future__ import annotations
 
@@ -9,14 +10,11 @@ from typing import Any
 
 import httpx
 import pytest
+from litestar import Litestar, get
+from litestar.testing import TestClient
 
-pytest.importorskip("litestar")
-
-from litestar import Litestar, get  # noqa: E402
-from litestar.testing import TestClient  # noqa: E402
-
-from onelo import Onelo, OneloUser  # noqa: E402
-from onelo.litestar import (  # noqa: E402
+from onelo import Onelo, OneloUser
+from onelo.litestar import (
     OneloGuardFactory,
     provide_onelo_user,
     provide_optional_onelo_user,

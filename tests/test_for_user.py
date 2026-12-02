@@ -176,3 +176,106 @@ def test_for_user_omits_environment_when_unset():
     )
     asyncio.run(fc.for_user("alice"))
     assert "environment" not in captured["body"]
+
+
+# --- #1388: plan limits on for_user() ---------------------------------------
+
+
+def _limits_client(limits_payload, *, include_key: bool = True) -> FeaturesClient:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body: dict = {"features": {"x": {"status": "enabled"}}, "config_version": 1}
+        if include_key:
+            body["limits"] = limits_payload
+        return httpx.Response(200, json=body)
+
+    return _client(handler)
+
+
+def test_for_user_exposes_limits_from_resolve():
+    uf = asyncio.run(_limits_client({"projects": 50}).for_user("alice"))
+    assert uf.limit("projects") == 50
+    assert uf.limits == {"projects": 50}
+    assert uf.is_enabled("x") is True
+
+
+def test_for_user_missing_limits_key_is_empty():
+    uf = asyncio.run(_limits_client(None, include_key=False).for_user("alice"))
+    assert uf.limits == {}
+    assert uf.limit("projects") is None
+
+
+@pytest.mark.parametrize("bad", [{}, [1, 2], "projects", None])
+def test_for_user_empty_or_wrong_type_limits_is_empty(bad):
+    uf = asyncio.run(_limits_client(bad).for_user("alice"))
+    assert uf.limits == {}
+    assert uf.limit("projects") is None
+    # A bad `limits` must not wipe out valid features.
+    assert uf.is_enabled("x") is True
+
+
+def test_for_user_keeps_only_integer_limits():
+    payload = {"a": 1, "b": True, "c": 1.5, "d": "5", "e": None}
+    uf = asyncio.run(_limits_client(payload).for_user("alice"))
+    assert uf.limits == {"a": 1}
+    assert uf.limit("b") is None
+
+
+def test_for_user_http_error_gives_empty_limits():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"limits": {"x": 1}})
+
+    uf = asyncio.run(_client(handler).for_user("alice"))
+    assert uf.limits == {}
+    assert uf.limit("x") is None
+
+
+def test_user_features_limits_returns_copy():
+    uf = asyncio.run(_limits_client({"projects": 50}).for_user("alice"))
+    got = uf.limits
+    got["projects"] = 1
+    got["extra"] = 2
+    assert uf.limit("projects") == 50
+    assert uf.limits == {"projects": 50}
+
+
+def test_user_features_constructor_without_limits_still_works():
+    uf = UserFeatures(user_id="u1", _states={"f": {"status": "enabled"}})
+    assert uf.is_enabled("f") is True
+    assert uf.limits == {}
+    assert uf.limit("f") is None
+
+
+def test_for_user_limits_are_per_user_and_cached():
+    calls: dict[str, int] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        uid = json.loads(request.content)["userId"]
+        calls[uid] = calls.get(uid, 0) + 1
+        projects = 50 if uid == "u1" else 5
+        return httpx.Response(200, json={"features": {}, "limits": {"projects": projects}})
+
+    fc = _client(handler)
+    assert asyncio.run(fc.for_user("u1", ttl=60)).limit("projects") == 50
+    assert asyncio.run(fc.for_user("u2", ttl=60)).limit("projects") == 5
+    assert asyncio.run(fc.for_user("u1", ttl=60)).limit("projects") == 50
+    assert calls == {"u1": 1, "u2": 1}
+
+
+@pytest.mark.parametrize("clear_all", [False, True])
+def test_invalidate_user_drops_cached_limits(clear_all):
+    state = {"projects": 50}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"features": {}, "limits": dict(state)})
+
+    fc = _client(handler)
+    assert asyncio.run(fc.for_user("u1", ttl=300)).limit("projects") == 50
+    state["projects"] = 7
+    assert asyncio.run(fc.for_user("u1", ttl=300)).limit("projects") == 50  # still cached
+    if clear_all:
+        fc.invalidate_user()
+    else:
+        fc.invalidate_user("u1")
+    uf = asyncio.run(fc.for_user("u1", ttl=300))
+    assert uf.limit("projects") == 7
+    assert uf.limits == {"projects": 7}

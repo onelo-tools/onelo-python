@@ -1,6 +1,7 @@
 """Tests for the Django + DRF auth adapter (onelo.django).
 
-Skipped entirely when Django is not installed.
+Django and DRF are required, installed from backend/requirements-dev.txt; a missing one is an
+ImportError at collection, not a skip (#1462).
 """
 from __future__ import annotations
 
@@ -9,9 +10,6 @@ from typing import Any
 
 import httpx
 import pytest
-
-pytest.importorskip("django")
-pytest.importorskip("rest_framework")
 
 # ── Configure Django before importing anything that touches settings ──
 

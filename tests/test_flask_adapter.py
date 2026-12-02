@@ -1,6 +1,7 @@
 """Tests for the Flask auth integration (onelo.flask).
 
-Skipped entirely when Flask is not installed.
+Flask is required, installed from backend/requirements-dev.txt; a missing one is an ImportError
+at collection, not a skip (#1462).
 """
 from __future__ import annotations
 
@@ -8,14 +9,11 @@ from typing import Any
 
 import httpx
 import pytest
+from flask import Flask
 
-pytest.importorskip("flask")
-
-from flask import Flask  # noqa: E402
-
-from onelo import Onelo  # noqa: E402
-from onelo.auth import OneloAuthUnavailable, OneloUser  # noqa: E402
-from onelo.flask import optional_user, require_user  # noqa: E402
+from onelo import Onelo
+from onelo.auth import OneloAuthUnavailable, OneloUser
+from onelo.flask import optional_user, require_user
 
 
 SAMPLE_PAYLOAD = {

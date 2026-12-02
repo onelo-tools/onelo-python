@@ -66,6 +66,48 @@ def require_secret_key_for_user(key: str, call: str) -> None:
 
 
 @dataclass(frozen=True)
+class PlanFlagRule:
+    """One flag's state in a plan (#1174). ``enabled`` is the
+    ``Feature.is_enabled`` rule: status is enabled, new or beta."""
+
+    name: str
+    enabled: bool
+    status: str
+
+
+@dataclass(frozen=True)
+class PlanFlagRules:
+    """Every flag's state in one plan, as an anonymous user of that plan sees
+    it (#1174). ``plan`` is the Plan Name — the same key as ``OneloUser.plan``."""
+
+    plan: str
+    label: str
+    sort_order: int | None
+    flags: list[PlanFlagRule] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, p: dict) -> "PlanFlagRules":
+        return cls(
+            plan=p["plan"],
+            label=p.get("label") or p["plan"],
+            sort_order=p.get("sort_order"),
+            flags=[
+                PlanFlagRule(name=f["name"], enabled=bool(f.get("enabled")), status=f.get("status") or "hidden")
+                for f in (p.get("flags") or [])
+            ],
+        )
+
+
+class OneloFeaturesError(Exception):
+    """A non-2xx answer or network failure from a Features read that raises;
+    ``status`` is None for network errors."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
 class Feature:
     """A single feature's resolved state. Returned by FeaturesClient.feature().
 
@@ -169,6 +211,19 @@ class UserFeatures:
 
     user_id: str
     _states: dict[str, dict] = field(default_factory=dict)
+    # #1388: this user's plan limits (name → whole number) from /resolve.
+    _limits: dict[str, int] = field(default_factory=dict)
+
+    def limit(self, name: str) -> int | None:
+        """This user's plan limit called `name`, or None when the plan has no
+        such limit (or the resolve failed)."""
+        return self._limits.get(name)
+
+    @property
+    def limits(self) -> dict[str, int]:
+        """All of this user's plan limits. A copy — changing it does not change
+        this snapshot."""
+        return dict(self._limits)
 
     def feature(self, name: str) -> Feature:
         """This feature's state (incl. upsell metadata) FOR THIS USER. Missing
@@ -179,6 +234,24 @@ class UserFeatures:
     def is_enabled(self, name: str) -> bool:
         """Shorthand for feature(name).is_enabled."""
         return self.feature(name).is_enabled
+
+
+def _parse_limits(raw: object) -> dict[str, int]:
+    """#1388: the `limits` map from /resolve → {name: int}. Keeps whole numbers
+    only (bool, float, str and None are dropped — `True` is an int in Python, so
+    it is excluded explicitly). A missing or non-object value gives {}."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(name): value
+        for name, value in raw.items()
+        if isinstance(value, int) and not isinstance(value, bool)
+    }
+
+
+# One per-user snapshot from /resolve: (feature states, plan limits). Cached as
+# a single entry so features and limits share the same TTL and invalidation.
+_UserSnapshot = tuple[dict[str, dict], dict[str, int]]
 
 
 class _UserSnapshotCache:
@@ -195,11 +268,11 @@ class _UserSnapshotCache:
     """
 
     def __init__(self, max_entries: int = _USER_SNAPSHOT_MAX_ENTRIES) -> None:
-        self._d: dict[str, tuple[float, dict[str, dict]]] = {}
+        self._d: dict[str, tuple[float, _UserSnapshot]] = {}
         self._lock = threading.Lock()
         self._max_entries = max_entries
 
-    def get(self, user_id: str) -> dict[str, dict] | None:
+    def get(self, user_id: str) -> _UserSnapshot | None:
         with self._lock:
             entry = self._d.get(user_id)
             if entry is None:
@@ -211,7 +284,7 @@ class _UserSnapshotCache:
             del self._d[user_id]
             return None
 
-    def put(self, user_id: str, snapshot: dict[str, dict], ttl: float) -> None:
+    def put(self, user_id: str, snapshot: _UserSnapshot, ttl: float) -> None:
         with self._lock:
             self._d[user_id] = (time.monotonic() + ttl, snapshot)
             if len(self._d) > self._max_entries:
@@ -401,9 +474,11 @@ class FeaturesClient:
                 ...
 
         Fail-closed: on a network/HTTP error every feature resolves to hidden
-        (empty snapshot) — gating stays safe and the call never raises for an
-        infra blip. Raises ValueError only for a programmer/config error, never
-        a runtime condition: an empty user_id, or a client configured with a
+        (empty snapshot) and `limits` is empty — gating stays safe and the call
+        never raises for an infra blip. Plan limits (uf.limit("projects")) come
+        from the same response and share the per-user cache entry. Raises
+        ValueError only for a programmer/config error, never a runtime
+        condition: an empty user_id, or a client configured with a
         publishable key — a per-user call must be signed with the secret key
         (#520)."""
         if not user_id:
@@ -413,18 +488,61 @@ class FeaturesClient:
         if snapshot is None:
             snapshot = await self._resolve_user(user_id)
             self._user_cache.put(user_id, snapshot, ttl)
-        return UserFeatures(user_id=user_id, _states=snapshot)
+        states, limits = snapshot
+        return UserFeatures(user_id=user_id, _states=states, _limits=limits)
 
-    async def _resolve_user(self, user_id: str) -> dict[str, dict]:
-        """One stateless /resolve call → {feature_name: state_dict}. Keeps the
+    async def rules_by_plan(self) -> list[PlanFlagRules]:
+        """Every plan's flag states — for an admin panel showing which features
+        each plan has (#1174). Reads ``GET /api/sdk/features/rules-by-plan`` on
+        every call (no cache), so a Deploy or a new plan shows at once.
+
+        A plan's state is what an anonymous user of that plan sees: kill
+        switches, static modes and the "users on other plans see" fallback
+        apply; user overrides, groups and percentage rollouts do not.
+
+        Requires the secret key (ValueError before sending otherwise). Raises
+        OneloFeaturesError on an HTTP or network failure — never an empty list."""
+        if not self._key.startswith("onelo_sk_"):
+            raise ValueError(
+                "onelo.features.rules_by_plan() needs the secret key (onelo_sk_…) — call it from your server."
+            )
+        params = (
+            {"environment": self._feature_environment}
+            if self._feature_environment is not None else None
+        )
+        try:
+            async with create_async_client(
+                timeout=self._request_timeout, transport=self._transport,
+            ) as client:
+                res = await client.get(
+                    f"{self._api_url}/api/sdk/features/rules-by-plan",
+                    headers={"X-Onelo-Secret-Key": self._key},
+                    params=params,
+                )
+        except httpx.HTTPError as exc:
+            raise OneloFeaturesError(f"network error: {exc}") from exc
+        if res.status_code >= 400:
+            try:
+                detail = res.json().get("detail")
+            except ValueError:
+                detail = None
+            suffix = f" — {detail}" if detail else ""
+            raise OneloFeaturesError(
+                f"features/rules-by-plan failed: HTTP {res.status_code}{suffix}", res.status_code,
+            )
+        return [PlanFlagRules.from_dict(p) for p in (res.json().get("plans") or [])]
+
+    async def _resolve_user(self, user_id: str) -> _UserSnapshot:
+        """One stateless /resolve call → ({feature_name: state_dict},
+        {limit_name: int}). Keeps the
         FULL wire state (status + upsell metadata) so UserFeatures can surface
         required_plan_label / upgrade_cta for server-rendered upsells. Mirrors
         the poll consumer's request (key + userId, standard headers) so it
-        passes the same SDK security check. Returns {} (→ every feature hidden)
-        on any failure — never raises for infra errors."""
+        passes the same SDK security check. Returns ({}, {}) (→ every feature
+        hidden, no limits) on any failure — never raises for infra errors."""
         if not self._api_url or not self._key:
             logger.warning("for_user: SDK missing api_url/key — resolving empty")
-            return {}
+            return {}, {}
         client = create_async_client(timeout=self._request_timeout, transport=self._transport)
         body: dict = {
             "publishableKey": self._key,
@@ -445,12 +563,12 @@ class FeaturesClient:
             out: dict[str, dict] = {}
             for name, state in feats.items():
                 out[name] = dict(state) if isinstance(state, dict) else {"status": str(state)}
-            return out
+            return out, _parse_limits(data.get("limits"))
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
             # AttributeError guards a non-dict `features` (e.g. a stray list) so
             # for_user() keeps its "never raises for infra errors" contract.
             logger.warning("for_user resolve failed (fail-closed → hidden): %s", exc)
-            return {}
+            return {}, {}
         finally:
             await client.aclose()
 

@@ -439,6 +439,20 @@ Returns a `Feature` object. Cache miss returns `status="hidden"` (fail-closed).
 
 Send a batch-ping to register the listed feature names so they appear in the dashboard registry without waiting for code paths to execute.
 
+### `await onelo.features.rules_by_plan() -> list[PlanFlagRules]`
+
+Every plan's flag states, for an admin panel that shows which features each plan has (secret key only). Plans are your app's active plans by sort order; `flags` are all flags by name.
+
+```python
+plans = await onelo.features.rules_by_plan()
+# [PlanFlagRules(plan='free', label='Free', sort_order=1,
+#                flags=[PlanFlagRule(name='export', enabled=False, status='hidden')]),
+#  PlanFlagRules(plan='pro', label='Pro', sort_order=2,
+#                flags=[PlanFlagRule(name='export', enabled=True, status='enabled')])]
+```
+
+A plan's state is what an anonymous user of that plan sees after your last Deploy: kill switches, static modes and the "users on other plans see" fallback apply, but user overrides, groups and percentage rollouts do not, so a plan served only by a rollout shows its fallback. `enabled` follows `Feature.is_enabled` (status `enabled`, `new` or `beta`). The configured feature environment is forwarded. Every call reads Onelo afresh, so a Deploy or a new plan shows at once. A publishable-key client raises `ValueError` before sending; a refused or failed request raises `OneloFeaturesError` (with `.status`).
+
 ### `onelo.ready(timeout=1.5) -> bool`
 
 Block until the first SSE event (or polling response) for the current identity is received. Returns `True` if event received within timeout, `False` otherwise. `identify()` with a different id re-arms it.

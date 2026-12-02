@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0a1] — 2026-11-29
+
+### Added
+
+- **Plan limits on `features.for_user()`** (#1388). `UserFeatures` gains `limit(name) -> int | None` and `limits -> dict[str, int]` (a copy), read from the `limits` key of `POST /api/sdk/features/resolve`. Only whole numbers are kept (bool, float, string and null values are dropped). A missing or malformed `limits`, or a failed resolve, gives an empty map and `None`, never an exception. Limits live in the same per-user cache entry as the features, so they share the TTL and `invalidate_user()`. `UserFeatures(user_id=..., _states=...)` still works without limits.
+
+## [0.9.0a1] — 2026-11-28
+
+### Added
+
+- **`onelo.features.rules_by_plan()`** (#1174). Returns every active plan of the App as `PlanFlagRules` (plan key, label, sort order) with each flag's `PlanFlagRule` (`name`, `enabled`, `status`) from `GET /api/sdk/features/rules-by-plan`. A plan's state is what an anonymous user of that plan sees after the last Deploy (no user overrides, groups or percentage rollouts). The configured feature environment is forwarded; no cache. Secret key only: a publishable-key client raises `ValueError` before sending; a refused or failed request raises `OneloFeaturesError`.
+
 ## [0.8.0a1] — 2026-11-07
 
 ### Added

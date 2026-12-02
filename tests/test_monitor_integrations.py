@@ -6,14 +6,16 @@ Goals:
   - Request context (URL, method, scrubbed headers) ends up on the event.
   - Response status code is tagged.
   - Exceptions from the inner handler are captured AND re-raised.
-  - Frameworks specific to this file (FastAPI, Django, Flask) are imported
-    lazily — the tests skip cleanly if the optional dep isn't installed.
+  - Django and Flask are required, installed from backend/requirements-dev.txt; a missing
+    one is an ImportError at collection, not a skip (#1462).
 """
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
+import django  # noqa: F401 — never referenced; imported so a missing one fails collection
+import flask  # noqa: F401 — never referenced; imported so a missing one fails collection
 import pytest
 
 from onelo import monitor
@@ -352,9 +354,7 @@ def test_wsgi_url_redacts_sensitive_query() -> None:
     assert "keep=1" in url
 
 
-# ─── Django (skipped if not installed) ─────────────────────────────────────
-
-django = pytest.importorskip("django")
+# ─── Django ────────────────────────────────────────────────────────────────
 
 
 def test_django_middleware_captures_via_process_exception(captured: list[MonitorEvent]) -> None:
@@ -380,9 +380,7 @@ def test_django_middleware_captures_via_process_exception(captured: list[Monitor
     assert captured[0].meta["error_type"] == "ValueError"
 
 
-# ─── Flask (skipped if not installed) ──────────────────────────────────────
-
-flask = pytest.importorskip("flask")
+# ─── Flask ─────────────────────────────────────────────────────────────────
 
 
 def test_flask_install_captures_exception(captured: list[MonitorEvent]) -> None:

@@ -1,6 +1,6 @@
 """Onelo SDK for Python — backend feature gating with real-time updates."""
 from onelo._client import Onelo
-from onelo._features import Feature
+from onelo._features import Feature, OneloFeaturesError, PlanFlagRule, PlanFlagRules
 from onelo._store import OneloPlan, OneloStoreError
 from onelo._version import __version__
 from onelo.auth import (
@@ -18,6 +18,9 @@ from onelo.auth import (
 __all__ = [
     "Onelo",
     "Feature",
+    "OneloFeaturesError",
+    "PlanFlagRule",
+    "PlanFlagRules",
     "OneloPlan",
     "OneloStoreError",
     "__version__",
